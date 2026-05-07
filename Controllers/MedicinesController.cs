@@ -22,7 +22,7 @@ namespace PharmacySystem.Controllers
         {
             if (string.IsNullOrWhiteSpace(name))
             {
-                return BadRequest(new { message = "برجاء كتابة اسم الدواء للبحث عنه." });
+                return BadRequest(new { message = "Please enter Medicine Name " });
             }
 
             var medicines = await _context.Medicines
@@ -40,7 +40,7 @@ namespace PharmacySystem.Controllers
             // 3. لو مالقاش نتائج
             if (!medicines.Any())
             {
-                return NotFound(new { message = $"للأسف، مفيش دواء مسجل باسم '{name}'" });
+                return NotFound(new { message = $"Sorry, there is no Medicine by that name '{name}'" });
             }
 
             return Ok(medicines);
@@ -76,32 +76,60 @@ namespace PharmacySystem.Controllers
         public async Task<IActionResult> GetExpiryReport()
         {
             var today = DateTime.Today;
-
             var threeMonthsFromNow = today.AddMonths(3);
 
-            var expiringMedicines = await _context.Medicines
-                .Where(m => m.ExpiryDate >= today && m.ExpiryDate <= threeMonthsFromNow)
-                .OrderBy(m => m.ExpiryDate) // ترتيب من الأقرب للأبعد
+            var allItems = await _context.Medicines
+                .Where(m => m.ExpiryDate <= threeMonthsFromNow)
+                .OrderBy(m => m.ExpiryDate)
                 .Select(m => new
                 {
                     medicineName = m.Name,
-                    expiryDate = m.ExpiryDate.ToString("yyyy-MM-dd"),
-                    remainingDays = (m.ExpiryDate - today).Days, // حساب الأيام المتبقية
+                    expiryDate = m.ExpiryDate,
                     currentQuantity = m.Quantity,
                     category = m.Category,
-                    // تحديد مستوى الخطورة
-                    urgency = (m.ExpiryDate - today).Days <= 30 ? "Critical " : "Warning "
+                    remainingDays = (m.ExpiryDate - today).Days
                 })
                 .ToListAsync();
 
+            var expiredMedicines = allItems
+                .Where(x => x.expiryDate < today)
+                .Select(x => new {
+                    x.medicineName,
+                    expiryDate = x.expiryDate.ToString("yyyy-MM-dd"),
+                    status = "Expired ",
+                    daysPassed = Math.Abs(x.remainingDays), // عدد الأيام التي مرت منذ انتهاء الصلاحية
+                    x.currentQuantity,
+                    x.category
+                }).ToList();
+
+            var nearExpiryMedicines = allItems
+                .Where(x => x.expiryDate >= today)
+                .Select(x => new {
+                    x.medicineName,
+                    expiryDate = x.expiryDate.ToString("yyyy-MM-dd"),
+                    status = x.remainingDays <= 30 ? "Critical Warning " : "Upcoming Expiry ",
+                    daysLeft = x.remainingDays,
+                    x.currentQuantity,
+                    x.category
+                }).ToList();
+            
             return Ok(new
             {
                 reportDate = today.ToString("yyyy-MM-dd"),
-                totalExpiringItems = expiringMedicines.Count,
-                message = expiringMedicines.Count > 0
-                    ? "There are some medications whose expiration date is approaching.!"
-                    : "All medications are currently safe. ",
-                items = expiringMedicines
+                summary = new
+                {
+                    totalExpired = expiredMedicines.Count,
+                    totalNearExpiry = nearExpiryMedicines.Count
+                },
+                // الادويه اللي المنتهية خلاص
+                expiredList = expiredMedicines,
+
+                // الادويه اللي هتنتهي قريب
+                nearExpiryList = nearExpiryMedicines,
+
+                message = (expiredMedicines.Any() || nearExpiryMedicines.Any())
+                    ? "There are expired or near-expiry medications."
+                    : "All medications are safe."
             });
         }
 

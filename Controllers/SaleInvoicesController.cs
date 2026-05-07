@@ -18,13 +18,43 @@ namespace PharmacySystem.Controllers
         {
             _context = context;
         }
+        //search
+        // البحث عن الأدوية المتاحة للبيع فقط
+        [HttpGet("search-medicines")]
+        public async Task<IActionResult> SearchMedicines([FromQuery] string Name)
+        {
+            if (string.IsNullOrWhiteSpace(Name))
+                return BadRequest(new { message = "Please enter Item name " });
+
+            var today = DateTime.Today;
+
+            var results = await _context.Medicines
+                .Where(m => m.Name.Contains(Name) 
+                         && m.Quantity > 0         
+                         && m.ExpiryDate >= today) 
+                .OrderBy(m => m.ExpiryDate)        // ترتيب بالأقرب للانتهاء عشان يبيعه الأول
+                .Select(m => new
+                {
+                    m.Id,
+                    medicineName = m.Name,
+                    m.Price,
+                    availableQuantity = m.Quantity,
+                    expiryDate = m.ExpiryDate.ToString("yyyy-MM-dd"),
+                    isControlled = m.IsControlled, 
+                    category = m.Category
+                })
+                .Take(15) // نرجع أول 15 نتيجة بس علشان سرعة الأداء
+                .ToListAsync();
+
+            return Ok(results);
+        }
         // sell
         [HttpPost("sell")]
         public async Task<IActionResult> Sell([FromBody] SaleRequestDto dto)
         {
             //  التحقق الأولي من البيانات (Validation)
             if (dto.Items == null || !dto.Items.Any())
-                return BadRequest(new { message = "الفاتورة فاضية! لازم تختار أدوية الأول." });
+                return BadRequest(new { message = "The bill is empty! You need to choose medications first" });
 
             //  بدأ الـ Transaction لضمان سلامة البيانات
             using var transaction = await _context.Database.BeginTransactionAsync();
@@ -50,7 +80,7 @@ namespace PharmacySystem.Controllers
                 {
                     // التأكد إن الكمية المطلوبة رقم موجب
                     if (item.Quantity <= 0)
-                        return BadRequest(new { message = "الكمية لازم تكون أكبر من صفر." });
+                        return BadRequest(new { message = "The quantity must be greater than zero " });
 
                     var medicine = await _context.Medicines.FindAsync(item.MedicineId);
 
@@ -61,8 +91,8 @@ namespace PharmacySystem.Controllers
                     {
                         return BadRequest(new
                         {
-                            message = $"خطأ: الدواء ({medicine.Name}) مصنف كدواء جدول (Controlled). " +
-                                      "لا يمكن إتمام البيع بدون تسجيل بيانات العميل! "
+                            message = $"Incorrect: medication ({medicine.Name}) Classified as a controlled drug " +
+                                      "The sale cannot be completed without registering the customer's details! "
                         });
                     }
                     // التحقق من تاريخ الصلاحية
@@ -70,19 +100,38 @@ namespace PharmacySystem.Controllers
                     {
                         return BadRequest(new
                         {
-                            message = $"الدواء {medicine.Name} منتهي الصلاحية ولا يمكن بيعه! ",
+                            message = $"drug {medicine.Name} Expired and cannot be sold! ",
                             expiryDate = medicine.ExpiryDate.ToString("yyyy-MM-dd")
                         });
                     }
+                    bool isSellByStrip = item.Unit?.ToLower() == "strip" == true;
 
+                    if (isSellByStrip && medicine.NumberOfStrips <= 0)
+                        return BadRequest(new { message = $"Medicine ({medicine.Name}) has no strip info defined." });
                     // التحقق من توافر الكمية
-                    if (medicine.Quantity < item.Quantity)
-                        return BadRequest(new { message = $"الكمية غير كافية لـ {medicine.Name}. المتاح: {medicine.Quantity}" });
+                    int stripsDemanded = isSellByStrip
+                       ? item.Quantity : item.Quantity * medicine.NumberOfStrips;
+                    // حساب إجمالي الشرايط المتاحة (علب × شرايط في العلبة + شرايط متبقية)
+                    int totalStripsInStock = (medicine.Quantity * medicine.NumberOfStrips) + medicine.RemainingStrips;
 
-                    // خصم الكمية
-                    medicine.Quantity -= item.Quantity;
+                    if (totalStripsInStock < stripsDemanded)
+                        return BadRequest(new { message = $"Insufficient stock for {medicine.Name}. Available strips: {totalStripsInStock}" });
 
-                    decimal itemTotal = medicine.Price * item.Quantity;
+                    // خصم من المخزن
+                    if (isSellByStrip)
+                    {
+                        int newTotalStrips = totalStripsInStock - item.Quantity;
+                        medicine.Quantity = newTotalStrips / medicine.NumberOfStrips;         // العلب الكاملة المتبقية
+                        medicine.RemainingStrips = newTotalStrips % medicine.NumberOfStrips;  // الشرايط الكسر
+                    }
+                    else
+                    {
+                        medicine.Quantity -= item.Quantity; // بيع بالعلبة عادي
+                    }
+                    decimal itemTotal = isSellByStrip
+                        ? (medicine.Price / medicine.NumberOfStrips) * item.Quantity
+                        : medicine.Price * item.Quantity;
+
                     totalPrice += itemTotal;
                     totalAmount += item.Quantity;
 
@@ -131,7 +180,7 @@ namespace PharmacySystem.Controllers
             {
                 //  في حالة حدوث أي خطأ، نلغي كل التعديلات (Rollback)
                 await transaction.RollbackAsync();
-                return StatusCode(500, new { message = "حصل خطأ غير متوقع أثناء عملية البيع.", error = ex.Message });
+                return StatusCode(500, new { message = "An unexpected error occurred during the sale process.", error = ex.Message });
             }
         
         }

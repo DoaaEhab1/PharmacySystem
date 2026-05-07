@@ -10,6 +10,7 @@
         public int Quantity { get; set; } 
         public bool IsControlled { get; set; }
         public int NumberOfStrips {  get; set; }
+        public int RemainingStrips { get; set; } = 0;
         public ICollection<SaleItem> ?SaleItem { get; set; } = new List<SaleItem>();
     }
 }
